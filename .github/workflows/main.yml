@@ -88,7 +88,7 @@ jobs:
       - name: Establish Tailscale Connection
         shell: powershell
         env:
-          TS_AUTHKEY: ${{ secrets.TAILSCALE_AUTH_KEY }}
+          TS_AUTHKEY: ${{ secrets.TAILSCALE_AUTHKEY }}
         run: |
           if (-not $env:TS_AUTHKEY) {
               throw "Missing TAILSCALE_AUTH_KEY secret."
