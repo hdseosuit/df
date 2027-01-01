@@ -28,27 +28,27 @@ jobs:
             -Path 'HKLM:\System\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp' `
             -Name "SecurityLayer" -Value 2 -Force
 
+          Disable-NetFirewallRule `
+            -DisplayGroup "Remote Desktop" `
+            -ErrorAction SilentlyContinue
+
           Remove-NetFirewallRule `
             -DisplayName "RDP-Tailscale" `
             -ErrorAction SilentlyContinue
-
-          New-NetFirewallRule `
-            -DisplayName "RDP-Tailscale" `
-            -Direction Inbound `
-            -Action Allow `
-            -Protocol TCP `
-            -LocalPort 3389 `
-            -RemoteAddress "100.64.0.0/10" `
-            -Profile Any
 
           Restart-Service -Name TermService -Force
 
       - name: Create RDP User
         shell: powershell
+        env:
+          RDP_PASSWORD: ${{ secrets.RDP_PASSWORD }}
         run: |
-          $password = "hamza123"
+          if (-not $env:RDP_PASSWORD) {
+              throw "Missing RDP_PASSWORD secret."
+          }
+
           $securePass = ConvertTo-SecureString `
-            $password -AsPlainText -Force
+            $env:RDP_PASSWORD -AsPlainText -Force
 
           New-LocalUser `
             -Name "RDP" `
@@ -68,16 +68,20 @@ jobs:
       - name: Install Tailscale
         shell: powershell
         run: |
-          $tsUrl = "https://pkgs.tailscale.com/stable/tailscale-setup-latest-amd64.msi"
+          $tsUrl = "https://pkgs.tailscale.com/stable/tailscale-setup-1.82.0-amd64.msi"
           $installerPath = "$env:TEMP\tailscale.msi"
 
           Invoke-WebRequest `
             -Uri $tsUrl `
             -OutFile $installerPath
 
-          Start-Process msiexec.exe `
+          $install = Start-Process msiexec.exe `
             -ArgumentList "/i", "`"$installerPath`"", "/quiet", "/norestart" `
-            -Wait
+            -Wait -PassThru
+
+          if ($install.ExitCode -notin @(0, 3010)) {
+              throw "Tailscale installation failed."
+          }
 
           Remove-Item $installerPath -Force
 
@@ -87,7 +91,7 @@ jobs:
           TS_AUTHKEY: ${{ secrets.TAILSCALE_AUTH_KEY }}
         run: |
           if (-not $env:TS_AUTHKEY) {
-            throw "Missing TAILSCALE_AUTH_KEY secret."
+              throw "Missing TAILSCALE_AUTH_KEY secret."
           }
 
           $tailscale = "$env:ProgramFiles\Tailscale\tailscale.exe"
@@ -97,29 +101,42 @@ jobs:
             --hostname="gh-runner-$env:GITHUB_RUN_ID"
 
           if ($LASTEXITCODE -ne 0) {
-            throw "Tailscale connection failed."
+              throw "Tailscale connection failed."
           }
 
           $tsIP = $null
 
           for ($i = 0; $i -lt 10; $i++) {
-            $tsIP = & $tailscale ip -4
+              $tsIP = & $tailscale ip -4
 
-            if ($tsIP) {
-              break
-            }
+              if ($tsIP) {
+                  break
+              }
 
-            Start-Sleep -Seconds 5
+              Start-Sleep -Seconds 5
           }
 
           if (-not $tsIP) {
-            throw "Tailscale IP not assigned."
+              throw "Tailscale IP not assigned."
           }
 
           "TAILSCALE_IP=$tsIP" |
-            Out-File -FilePath $env:GITHUB_ENV -Append
+            Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
 
           Write-Host "Tailscale IP: $tsIP"
+
+      - name: Configure Tailscale Firewall
+        shell: powershell
+        run: |
+          New-NetFirewallRule `
+            -DisplayName "RDP-Tailscale" `
+            -Direction Inbound `
+            -Action Allow `
+            -Protocol TCP `
+            -LocalPort 3389 `
+            -LocalAddress $env:TAILSCALE_IP `
+            -RemoteAddress "100.64.0.0/10" `
+            -Profile Any
 
       - name: Verify RDP Accessibility
         shell: powershell
@@ -129,10 +146,10 @@ jobs:
             -Port 3389
 
           if (-not $testResult.TcpTestSucceeded) {
-            throw "RDP connection test failed."
+              throw "RDP connection test failed."
           }
 
-          Write-Host "RDP connectivity successful!"
+          Write-Host "TCP connectivity successful!"
 
       - name: Maintain Connection
         shell: powershell
@@ -141,11 +158,11 @@ jobs:
           Write-Host "========== RDP ACCESS =========="
           Write-Host "Address: $env:TAILSCALE_IP"
           Write-Host "Username: RDP"
-          Write-Host "Password: hamza123"
+          Write-Host "Password: Your RDP_PASSWORD secret"
           Write-Host "================================"
           Write-Host ""
 
           while ($true) {
-            Write-Host "[$(Get-Date)] RDP Active"
-            Start-Sleep -Seconds 300
+              Write-Host "[$(Get-Date)] RDP Active"
+              Start-Sleep -Seconds 300
           }
